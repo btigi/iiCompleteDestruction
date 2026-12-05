@@ -10,7 +10,7 @@ public class HpiProcessorV1 : HpiProcessorBase
 
     private int _key;
     private byte[] _directory = null!;
-    private readonly Dictionary<string, (int Offset, int Length)> _fileLocations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (int Offset, int Length, byte Flag)> _fileLocations = new(StringComparer.OrdinalIgnoreCase);
 
     public override HpiArchive Read(string hpiPath, bool quickRead = true)
     {
@@ -67,7 +67,7 @@ public class HpiProcessorV1 : HpiProcessorBase
 
         using (HpiFile = File.Open(CurrentArchivePath, FileMode.Open, FileAccess.Read))
         {
-            return ExtractFile(location.Offset, location.Length);
+            return ExtractFile(location.Offset, location.Length, location.Flag);
         }
     }
 
@@ -339,8 +339,26 @@ public class HpiProcessorV1 : HpiProcessorBase
         return bytesRead;
     }
 
-    private byte[] ExtractFile(int offset, int length)
+    private byte[] ExtractFile(int offset, int length, byte flag)
     {
+        // Flag 0 is the raw payload, flag 1 is a chunk-size table followed by SQSH blocks.
+        if (flag == 0)
+        {
+            if (length == 0)
+            {
+                return [];
+            }
+
+            var raw = new byte[length];
+            var bytesRead = ReadAndDecrypt(offset, raw, length);
+            if (bytesRead != length)
+            {
+                throw new EndOfStreamException($"Uncompressed file is truncated: expected {length} bytes, read {bytesRead}.");
+            }
+
+            return raw;
+        }
+
         var chunkCount = (length + 65535) / 65536;
         var chunkSizeArrayLength = chunkCount * sizeof(int);
         var chunkSizes = new int[chunkCount];
@@ -400,10 +418,17 @@ public class HpiProcessorV1 : HpiProcessorBase
             }
             else
             {
-                var fileLength = BitConverter.ToInt32(_directory, entry.CountOffset - HeaderOffset + 4);
-                _fileLocations[relativePath] = (dataOffset, fileLength);
+                var recordOffset = entry.CountOffset - HeaderOffset;
+                if (recordOffset < 0 || recordOffset + 9 > _directory.Length - HeaderOffset)
+                {
+                    throw new InvalidDataException($"File record for '{relativePath}' is outside the directory.");
+                }
 
-                var fileData = quickRead ? Array.Empty<byte>() : ExtractFile(dataOffset, fileLength);
+                var fileLength = BitConverter.ToInt32(_directory, recordOffset + 4);
+                var compressionFlag = _directory[recordOffset + 8];
+                _fileLocations[relativePath] = (dataOffset, fileLength, compressionFlag);
+
+                var fileData = quickRead ? Array.Empty<byte>() : ExtractFile(dataOffset, fileLength, compressionFlag);
 
                 ExtractedFiles.Add(new HpiFileEntry
                 {

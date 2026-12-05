@@ -57,7 +57,7 @@ public class HpiProcessorV2 : HpiProcessorBase
             throw new InvalidOperationException("No archive has been read yet.");
         }
 
-        if (!_fileEntries.TryGetValue(relativePath, out var entry))
+        if (!_fileEntries.TryGetValue(NormalizeArchivePath(relativePath), out var entry))
         {
             throw new FileNotFoundException($"File '{relativePath}' was not found in the archive.", relativePath);
         }
@@ -73,7 +73,13 @@ public class HpiProcessorV2 : HpiProcessorBase
         using var stream = File.Create(outputPath);
         using var writer = new BinaryWriter(stream);
 
-        var fileList = files.ToList();
+        var fileList = files
+            .Select(f => new HpiFileEntry
+            {
+                RelativePath = NormalizeArchivePath(f.RelativePath),
+                Data = f.Data
+            })
+            .ToList();
         
         // Write version header
         writer.Write(Encoding.ASCII.GetBytes(Signature));
@@ -191,7 +197,7 @@ public class HpiProcessorV2 : HpiProcessorBase
         foreach (var subdir in subdirEntries)
         {
             subdirPositions.Add(writer.BaseStream.Position);
-            var subdirPath = string.IsNullOrEmpty(currentPath) ? subdir.Key : Path.Combine(currentPath, subdir.Key);
+            var subdirPath = string.IsNullOrEmpty(currentPath) ? subdir.Key : $"{currentPath}/{subdir.Key}";
             
             var subdirEntry = new HpiDir2
             {
@@ -231,7 +237,7 @@ public class HpiProcessorV2 : HpiProcessorBase
         for (var i = 0; i < subdirEntries.Count; i++)
         {
             var subdir = subdirEntries[i];
-            var subdirPath = string.IsNullOrEmpty(currentPath) ? subdir.Key : Path.Combine(currentPath, subdir.Key);
+            var subdirPath = string.IsNullOrEmpty(currentPath) ? subdir.Key : $"{currentPath}/{subdir.Key}";
             
             WriteSubdirectoryChildren(writer, subdir.Value, subdirPath, nameOffsets, fileEntryMap, subdirPositions[i]);
         }
@@ -280,21 +286,22 @@ public class HpiProcessorV2 : HpiProcessorBase
         var afterFilesPosition = writer.BaseStream.Position;
         writer.BaseStream.Seek(dirEntryPosition, SeekOrigin.Begin);
         
-        var dirEntry = new HpiDir2
+        // Re-read and update - need the original dir entry update logic
+        var updatedDirEntry = new HpiDir2
         {
-            NamePtr = nameOffsets.GetValueOrDefault(Path.GetFileName(currentPath), 0),
+            NamePtr = string.IsNullOrEmpty(currentPath) ? 0 : nameOffsets.GetValueOrDefault(Path.GetFileName(currentPath), 0),
             FirstSubDirectory = subdirEntries.Count > 0 ? firstSubDirOffset : 0,
             SubCount = subdirEntries.Count,
             FirstFile = fileEntries.Count > 0 ? firstFileOffset : 0,
             FileCount = fileEntries.Count
         };
-        writer.Write(StructureToByteArray(dirEntry));
+        writer.Write(StructureToByteArray(updatedDirEntry));
         writer.BaseStream.Seek(afterFilesPosition, SeekOrigin.Begin);
         
         for (var i = 0; i < subdirEntries.Count; i++)
         {
             var subdir = subdirEntries[i];
-            var subdirPath = Path.Combine(currentPath, subdir.Key);
+            var subdirPath = $"{currentPath}/{subdir.Key}";
             WriteSubdirectoryChildren(writer, subdir.Value, subdirPath, nameOffsets, fileEntryMap, subdirPositions[i]);
         }
     }
@@ -380,7 +387,7 @@ public class HpiProcessorV2 : HpiProcessorBase
         var dirName = dir.NamePtr > 0 ? ReadStringFromNameBlock(dir.NamePtr) : string.Empty;
         var currentPath = string.IsNullOrEmpty(startPath) ? dirName 
             : string.IsNullOrEmpty(dirName) ? startPath 
-            : Path.Combine(startPath, dirName);
+            : NormalizeArchivePath($"{startPath}/{dirName}");
 
         for (var i = 0; i < dir.SubCount; i++)
         {
@@ -394,7 +401,8 @@ public class HpiProcessorV2 : HpiProcessorBase
             var entry = ByteArrayToStructure<HpiEntry2>(_directory, fileOffset);
 
             var fileName = ReadStringFromNameBlock(entry.NamePtr);
-            var relativePath = string.IsNullOrEmpty(currentPath) ? fileName : Path.Combine(currentPath, fileName);
+            var relativePath = NormalizeArchivePath(
+                string.IsNullOrEmpty(currentPath) ? fileName : $"{currentPath}/{fileName}");
 
             _fileEntries[relativePath] = entry;
 

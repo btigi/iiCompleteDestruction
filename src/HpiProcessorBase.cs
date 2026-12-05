@@ -18,6 +18,17 @@ public abstract class HpiProcessorBase : IHpiProcessor
     public abstract byte[] Extract(string relativePath);
     public abstract void Write(string outputPath, IEnumerable<HpiFileEntry> files);
 
+    /// <summary>Normalize archive paths to forward slashes for cross-platform HPI compatibility.</summary>
+    public static string NormalizeArchivePath(string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath))
+        {
+            return string.Empty;
+        }
+
+        return relativePath.Replace('\\', '/').Trim('/');
+    }
+
     protected static int LZ77Decompress(byte[] output, byte[] input, HpiChunk chunk)
     {
         var decompressBuffer = new byte[4096];
@@ -205,7 +216,8 @@ public abstract class HpiProcessorBase : IHpiProcessor
         
         foreach (var file in files)
         {
-            var parts = file.RelativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var normalizedPath = NormalizeArchivePath(file.RelativePath);
+            var parts = normalizedPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
             var currentNode = root;
             
             for (var i = 0; i < parts.Length - 1; i++)
@@ -217,7 +229,7 @@ public abstract class HpiProcessorBase : IHpiProcessor
                 currentNode = currentNode.Subdirectories[parts[i]];
             }
             
-            currentNode.Files.Add((parts[^1], file.RelativePath));
+            currentNode.Files.Add((parts[^1], normalizedPath));
         }
         
         return root;

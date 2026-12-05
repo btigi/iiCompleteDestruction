@@ -114,7 +114,14 @@ public class TntProcessorV2 : TntProcessorBase
 
     public override void Write(string filePath, TntFile tntFile, PalProcessor palette)
     {
-        using var bw = new BinaryWriter(File.Open(filePath, FileMode.Create));
+        var bytes = Write(tntFile, palette);
+        File.WriteAllBytes(filePath, bytes);
+    }
+
+    public override byte[] Write(TntFile tntFile, PalProcessor palette)
+    {
+        using var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms);
 
         var width = (uint)tntFile.AttributeWidth;
         var height = (uint)tntFile.AttributeHeight;
@@ -124,11 +131,35 @@ public class TntProcessorV2 : TntProcessorBase
         var guHeight = (int)(height * DataUnitSize / GraphicUnitSize);
         var guCount = guWidth * guHeight;
 
-        var heightMap = tntFile.HeightMap.Length == heightMapSize ? tntFile.HeightMap : new byte[heightMapSize];
-        var featureIndices = tntFile.FeatureIndices.Length == heightMapSize ? tntFile.FeatureIndices : Enumerable.Repeat(FeatureNone, heightMapSize).ToArray();
-        var terrainNames = tntFile.TerrainNames.Count == guCount ? tntFile.TerrainNames : Enumerable.Repeat(0u, guCount).ToList();
-        var uMapping = tntFile.UMapping.Length == guCount ? tntFile.UMapping : new byte[guCount];
-        var vMapping = tntFile.VMapping.Length == guCount ? tntFile.VMapping : new byte[guCount];
+        if (tntFile.HeightMap.Length != heightMapSize)
+        {
+            throw new ArgumentException(
+                $"HeightMap length {tntFile.HeightMap.Length} does not match map size {heightMapSize}.");
+        }
+
+        if (tntFile.FeatureIndices.Length != heightMapSize)
+        {
+            throw new ArgumentException(
+                $"FeatureIndices length {tntFile.FeatureIndices.Length} does not match map size {heightMapSize}.");
+        }
+
+        if (tntFile.TerrainNames.Count != guCount)
+        {
+            throw new ArgumentException(
+                $"TerrainNames count {tntFile.TerrainNames.Count} does not match GU count {guCount}.");
+        }
+
+        if (tntFile.UMapping.Length != guCount || tntFile.VMapping.Length != guCount)
+        {
+            throw new ArgumentException(
+                $"U/V mapping lengths ({tntFile.UMapping.Length}/{tntFile.VMapping.Length}) do not match GU count {guCount}.");
+        }
+
+        var heightMap = tntFile.HeightMap;
+        var featureIndices = tntFile.FeatureIndices;
+        var terrainNames = tntFile.TerrainNames;
+        var uMapping = tntFile.UMapping;
+        var vMapping = tntFile.VMapping;
 
         // Calculate offsets
         const uint headerSize = 48; // 12 longwords * 4 bytes
@@ -185,11 +216,91 @@ public class TntProcessorV2 : TntProcessorBase
         bw.Write(uMapping);
         bw.Write(vMapping);
 
-        // Write minimap
+        // Write minimap — always 126x126 with 0x64 void padding
         var minimapBytes = ImageToPaletteIndices(tntFile.Minimap, palette);
-        bw.Write(tntFile.Minimap.Width);
-        bw.Write(tntFile.Minimap.Height);
-        bw.Write(minimapBytes);
+        var paddedMinimap = PadMinimap(
+            minimapBytes,
+            tntFile.Minimap.Width,
+            tntFile.Minimap.Height,
+            TakMinimapWidth,
+            TakMinimapHeight);
+        bw.Write(TakMinimapWidth);
+        bw.Write(TakMinimapHeight);
+        bw.Write(paddedMinimap);
+
+        return ms.ToArray();
+    }
+
+    /// <summary>Returns the archive-relative path for a terrain texture id, e.g. terrain/000012ab.jpg.</summary>
+    public static string TerrainNameToPath(uint terrainName)
+    {
+        return $"terrain/{terrainName:x8}.jpg";
+    }
+
+    /// <summary>Returns the bare filename for a terrain texture id, e.g. 000012ab.jpg.</summary>
+    public static string TerrainNameToFilename(uint terrainName)
+    {
+        return $"{terrainName:x8}.jpg";
+    }
+
+    public static bool TryGetTexture(Dictionary<string, byte[]> textures, uint terrainName, out byte[] data)
+    {
+        foreach (var key in GetTextureLookupKeys(terrainName))
+        {
+            if (textures.TryGetValue(key, out data!))
+            {
+                return true;
+            }
+        }
+
+        // Case-insensitive fallback
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        foreach (var key in GetTextureLookupKeys(terrainName))
+        {
+            foreach (var kvp in textures)
+            {
+                if (comparer.Equals(kvp.Key, key))
+                {
+                    data = kvp.Value;
+                    return true;
+                }
+            }
+        }
+
+        data = Array.Empty<byte>();
+        return false;
+    }
+
+    private static IEnumerable<string> GetTextureLookupKeys(uint terrainName)
+    {
+        var hexLower = $"{terrainName:x8}";
+        var hexUpper = $"{terrainName:X8}";
+        yield return $"{hexLower}.jpg";
+        yield return $"{hexUpper}.JPG";
+        yield return $"{hexUpper}.jpg";
+        yield return $"terrain/{hexLower}.jpg";
+        yield return $"terrain/{hexUpper}.JPG";
+        yield return $"terrain\\{hexLower}.jpg";
+        yield return TerrainNameToFilename(terrainName);
+        yield return TerrainNameToPath(terrainName);
+    }
+
+    private static byte[] PadMinimap(byte[] data, int width, int height, int targetWidth, int targetHeight)
+    {
+        var result = new byte[targetWidth * targetHeight];
+        Array.Fill(result, MinimapVoidByte);
+
+        var copyWidth = Math.Min(width, targetWidth);
+        var copyHeight = Math.Min(height, targetHeight);
+        for (int y = 0; y < copyHeight; y++)
+        {
+            for (int x = 0; x < copyWidth; x++)
+            {
+                result[(y * targetWidth) + x] = data[(y * width) + x];
+            }
+        }
+
+        return result;
     }
 
     private static void WriteHeader(BinaryWriter writer, TntHeaderV2 header)
@@ -328,10 +439,7 @@ public class TntProcessorV2 : TntProcessorBase
 
     private static Image<Rgba32>? LoadTexture(uint terrainName, Dictionary<string, byte[]> textures)
     {
-        // Note: We assume all filenames are lowercase
-        var filename = TerrainNameToFilename(terrainName).ToLower();
-
-        if (textures.TryGetValue(filename, out var data))
+        if (TryGetTexture(textures, terrainName, out var data) && data.Length > 0)
         {
             return Image.Load<Rgba32>(data);
         }
@@ -373,10 +481,5 @@ public class TntProcessorV2 : TntProcessorBase
                 }
             }
         });
-    }
-
-    private static string TerrainNameToFilename(uint terrainName)
-    {
-        return $"{terrainName:X8}.JPG";
     }
 }

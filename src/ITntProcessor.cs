@@ -9,4 +9,6 @@ public interface ITntProcessor
     TntFile Read(byte[] data, PalProcessor palette, Dictionary<string, byte[]> textures);
     
     void Write(string filePath, TntFile tntFile, PalProcessor palette);
+
+    byte[] Write(TntFile tntFile, PalProcessor palette);
 }

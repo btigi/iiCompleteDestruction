@@ -60,7 +60,7 @@ public class HpiProcessorV1 : HpiProcessorBase
             throw new InvalidOperationException("No archive has been read yet.");
         }
 
-        if (!_fileLocations.TryGetValue(relativePath, out var location))
+        if (!_fileLocations.TryGetValue(NormalizeArchivePath(relativePath), out var location))
         {
             throw new FileNotFoundException($"File '{relativePath}' was not found in the archive.", relativePath);
         }
@@ -76,7 +76,13 @@ public class HpiProcessorV1 : HpiProcessorBase
         using var stream = File.Create(outputPath);
         using var writer = new BinaryWriter(stream);
 
-        var fileList = files.ToList();
+        var fileList = files
+            .Select(f => new HpiFileEntry
+            {
+                RelativePath = NormalizeArchivePath(f.RelativePath),
+                Data = f.Data
+            })
+            .ToList();
 
         writer.Write(Encoding.ASCII.GetBytes(Signature));
         writer.Write(0x00010000); // Version 1
@@ -385,7 +391,8 @@ public class HpiProcessorV1 : HpiProcessorBase
             var entryName = ReadNullTerminatedString(_directory, entry.NameOffset - HeaderOffset);
             var dataOffset = BitConverter.ToInt32(_directory, entry.CountOffset - HeaderOffset);
 
-            var relativePath = string.IsNullOrEmpty(startPath) ? entryName : Path.Combine(startPath, entryName);
+            var relativePath = NormalizeArchivePath(
+                string.IsNullOrEmpty(startPath) ? entryName : $"{startPath}/{entryName}");
 
             if (entry.Flag == 1)
             {

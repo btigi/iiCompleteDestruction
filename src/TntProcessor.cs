@@ -40,6 +40,11 @@ public class TntProcessor : ITntProcessor
         Write(filePath, tntFile, palette, 1);
     }
 
+    public byte[] Write(TntFile tntFile, PalProcessor palette)
+    {
+        return Write(tntFile, palette, 1);
+    }
+
     public void Write(string filePath, TntFile tntFile, PalProcessor palette, int version)
     {
         ITntProcessor writer = version switch
@@ -50,6 +55,18 @@ public class TntProcessor : ITntProcessor
         };
 
         writer.Write(filePath, tntFile, palette);
+    }
+
+    public byte[] Write(TntFile tntFile, PalProcessor palette, int version)
+    {
+        ITntProcessor writer = version switch
+        {
+            1 => new TntProcessorV1(),
+            2 => new TntProcessorV2(),
+            _ => throw new ArgumentException($"Unsupported TNT version: {version}. Use 1 or 2.", nameof(version))
+        };
+
+        return writer.Write(tntFile, palette);
     }
 
     private static ITntProcessor CreateProcessor(string filePath)

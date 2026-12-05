@@ -18,29 +18,79 @@ public class PalProcessor
         if (paletteData.Length != 1024)
             throw new ArgumentException("Palette data must be exactly 1024 bytes (256 RGBA colors)");
 
-        _palette = new Color[256];
-        _rgbaPalette = new uint[256];
-        _linearPalette = new (double, double, double)[256];
-        _yccPalette = new (double, double, double)[256];
-        
+        var colors = new Color[256];
         for (int i = 0; i < 256; i++)
         {
             int offset = i * 4;
-            byte r = paletteData[offset];
-            byte g = paletteData[offset + 1];
-            byte b = paletteData[offset + 2];
-            
-            _palette[i] = Color.FromArgb(r, g, b);
-            _rgbaPalette[i] = (uint)(r | (g << 8) | (b << 16) | (0xFF << 24));
-            
-            // Convert to linear RGB
+            colors[i] = Color.FromArgb(paletteData[offset], paletteData[offset + 1], paletteData[offset + 2]);
+        }
+
+        LoadFromColors(colors);
+    }
+
+    /// <summary>Load a 256-color palette from 768 bytes of packed RGB888.</summary>
+    public void LoadFromRgb888(byte[] rgb888)
+    {
+        if (rgb888.Length != 768)
+            throw new ArgumentException("RGB888 palette data must be exactly 768 bytes (256 RGB colors)");
+
+        var colors = new Color[256];
+        for (int i = 0; i < 256; i++)
+        {
+            int offset = i * 3;
+            colors[i] = Color.FromArgb(rgb888[offset], rgb888[offset + 1], rgb888[offset + 2]);
+        }
+
+        LoadFromColors(colors);
+    }
+
+    /// <summary>Extract the 256-color VGA palette from a PCX file (last 768 bytes).</summary>
+    public void LoadFromPcx(byte[] pcxData)
+    {
+        if (pcxData.Length < 769)
+            throw new ArgumentException("PCX data is too short to contain a VGA palette");
+
+        // Standard 8-bit PCX: 0x0C marker then 768 RGB bytes at end
+        var offset = pcxData.Length - 768;
+        if (pcxData[offset - 1] == 0x0C)
+        {
+            // marker present
+        }
+        else if (pcxData.Length >= 768)
+        {
+            offset = pcxData.Length - 768;
+        }
+        else
+        {
+            throw new ArgumentException("PCX data does not contain a VGA palette");
+        }
+
+        var rgb888 = new byte[768];
+        Array.Copy(pcxData, offset, rgb888, 0, 768);
+        LoadFromRgb888(rgb888);
+    }
+
+    public void LoadFromPcxFile(string filePath) => LoadFromPcx(File.ReadAllBytes(filePath));
+
+    private void LoadFromColors(Color[] colors)
+    {
+        if (colors.Length != 256)
+            throw new ArgumentException("Palette must contain exactly 256 colors");
+
+        _palette = colors;
+        _rgbaPalette = new uint[256];
+        _linearPalette = new (double, double, double)[256];
+        _yccPalette = new (double, double, double)[256];
+
+        for (int i = 0; i < 256; i++)
+        {
+            var color = colors[i];
+            _rgbaPalette[i] = (uint)(color.R | (color.G << 8) | (color.B << 16) | (0xFF << 24));
             _linearPalette[i] = (
-                SrgbToLinear(r / 255.0),
-                SrgbToLinear(g / 255.0),
-                SrgbToLinear(b / 255.0)
+                SrgbToLinear(color.R / 255.0),
+                SrgbToLinear(color.G / 255.0),
+                SrgbToLinear(color.B / 255.0)
             );
-            
-            // Convert to YCbCr for color matching
             _yccPalette[i] = RgbToYcc(_linearPalette[i]);
         }
     }

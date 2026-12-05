@@ -12,15 +12,38 @@ public abstract class TntProcessorBase : ITntProcessor
     public const ushort FeatureVoid = 0xFFFC;
     public const ushort FeatureUnknown = 0xFFFE;
 
-    // TA:K specific
+    /// <summary>TA:K road marker in the feature grid.</summary>
     public const ushort TakRoad = 0xFFFB;
-    public const ushort TakVoid = 0xFFFF;
+
+    public const ushort TakFeatureEmptyThreshold = 0xFF00;
+
+    public const int TakMinimapWidth = 126;
+    public const int TakMinimapHeight = 126;
+    public const byte MinimapVoidByte = 0x64;
+
+    public static bool IsTakEmptyFeature(ushort index) => index >= TakFeatureEmptyThreshold;
 
     public abstract TntFile Read(string filePath, PalProcessor palette);
     public abstract TntFile Read(byte[] data, PalProcessor palette);
     public abstract TntFile Read(string filePath, PalProcessor palette, Dictionary<string, byte[]> textures);
     public abstract TntFile Read(byte[] data, PalProcessor palette, Dictionary<string, byte[]> textures);
     public abstract void Write(string filePath, TntFile tntFile, PalProcessor palette);
+    public virtual byte[] Write(TntFile tntFile, PalProcessor palette)
+    {
+        var tempPath = Path.GetTempFileName();
+        try
+        {
+            Write(tempPath, tntFile, palette);
+            return File.ReadAllBytes(tempPath);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+        }
+    }
 
     protected static Image ProcessMinimapFromRawData(byte[] rawData, int width, int height, PalProcessor palette)
     {
